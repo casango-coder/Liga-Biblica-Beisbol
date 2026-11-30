@@ -1,11 +1,14 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+
+import { abrirSala, crearCodigo } from './sala.js';
+
+
 import confetti from 'canvas-confetti';
 import Puntos from './components/Puntos.jsx';
 import {
   BASES_INICIALES, resolverJugada as resolverJugadaPura, elegirPregunta,
   normalizarImportadas, sanitizarPregunta,
 } from './logica.js';
-
+const SALA_PARAM = new URLSearchParams(window.location.search).get('sala')?.toUpperCase() || null;import { useState, useEffect, useRef, useCallback } from 'react';
 const TIEMPO_PREGUNTA = 30; // segundos por pregunta
 const ENTRADAS_OPCIONES = [3, 5, 9];
 const EXTRA_MAX = 2; // entradas extra máximas si hay empate
@@ -78,15 +81,46 @@ function App() {
   // Se lee una sola vez; la proyección usa la copia sin respuestas
   const [estadoGuardado] = useState(() => leerEstado(esProyeccion ? 'lbb_proy' : 'lbb_estado'));
   const g = (clave) => estadoGuardado?.[clave] ?? PARTIDO_INICIAL[clave];
-
+  const [salaCodigo, setSalaCodigo] = useState(() => (esProyeccion ? null : leerEstado('lbb_sala')));
+  const [conexion, setConexion] = useState('');
+  const [codigoUnirse, setCodigoUnirse] = useState('');
+  const salaRef = useRef(null);
+  const ultimoPublicoRef = useRef(null);
   const [pantalla, setPantalla] = useState(
       esProyeccion ? (estadoGuardado?.pantalla === 'fin' ? 'fin' : 'proyeccion') : (estadoGuardado?.pantalla || 'inicio')
   );
+  const crearSala = () => {
+    const c = crearCodigo();
+    try { localStorage.setItem('lbb_sala', JSON.stringify(c)); } catch { /* sin acceso */ }
+    setSalaCodigo(c);
+  };
 
-  const [bancoPreguntas, setBancoPreguntas] = useState(() => {
-    const parsed = leerEstado('lbb_preguntas') ?? [];
-    return Array.isArray(parsed) ? parsed : [];
+  const cerrarSala = () => {
+    try { localStorage.removeItem('lbb_sala'); } catch { /* sin acceso */ }
+    setSalaCodigo(null);
+    setConexion('');
+  };
+
+  const unirseComoProyeccion = () => {
+    const c = codigoUnirse.trim().toUpperCase();
+    if (!c) return mostrarAviso('Escribe el código de la sala.');
+    window.location.assign(`${window.location.pathname}?proyeccion=true&sala=${c}`);
+  };
+  // Varios bancos (temas). Migra el banco único anterior ('lbb_preguntas') a un banco "General".
+  const [bancos, setBancos] = useState(() => {
+    const guardados = leerEstado('lbb_bancos');
+    if (Array.isArray(guardados) && guardados.length > 0) return guardados;
+    const antiguo = leerEstado('lbb_preguntas');
+    return [{ id: nuevoId(), nombre: 'General', preguntas: Array.isArray(antiguo) ? antiguo : [] }];
   });
+  const [bancoActivoId, setBancoActivoId] = useState(() => leerEstado('lbb_banco_activo'));
+  const [nombreBanco, setNombreBanco] = useState('');
+  const bancoActivo = bancos.find((b) => b.id === bancoActivoId) ?? bancos[0];
+  const bancoPreguntas = bancoActivo.preguntas;
+  const setBancoPreguntas = (actualizar) =>
+      setBancos((prev) => prev.map((b) => (b.id === bancoActivo.id
+          ? { ...b, preguntas: typeof actualizar === 'function' ? actualizar(b.preguntas) : actualizar }
+          : b)));
 
   const [preguntasUsadasIds, setPreguntasUsadasIds] = useState(estadoGuardado?.preguntasUsadasIds || []);
   const fileInputRef = useRef(null);
@@ -238,13 +272,24 @@ function App() {
       console.warn('No se pudo guardar el estado', error);
     }
     canal?.postMessage(publico);
+    ultimoPublicoRef.current = publico;
+    salaRef.current?.enviarEstado(publico);
   }, [
     esProyeccion, pantalla, preguntaActual, batazoActual, scoreA, scoreB, outs,
     strikes, inning, equipoBate, bases, tiempo, timerActivo, faseLanzamiento,
     cuentaRegresiva, nombreA, nombreB, ultimoJonron, animacionActual, animacionId,
     respuestaRevelada, sonidoModo, entradas, preguntasUsadasIds, historialJugadas,
   ]);
-
+// Host: abrir la sala y responder cuando una proyección pide el estado
+  useEffect(() => {
+    if (esProyeccion || !salaCodigo) return;
+    const sala = abrirSala(salaCodigo, {
+      onPedido: () => { if (ultimoPublicoRef.current) sala.enviarEstado(ultimoPublicoRef.current); },
+      onConexion: setConexion,
+    });
+    salaRef.current = sala;
+    return () => { sala.cerrar(); salaRef.current = null; };
+  }, [esProyeccion, salaCodigo]);
   // Sincronización Proyección (BroadcastChannel + storage como respaldo)
   useEffect(() => {
     if (!esProyeccion) return;
@@ -284,7 +329,14 @@ function App() {
       setRespuestaRevelada(guardado.respuestaRevelada ?? null);
       setSonidoModo(MODOS_SONIDO.includes(guardado.sonidoModo) ? guardado.sonidoModo : 'proyeccion');
     };
-
+// Modo sala: recibir del canal en lugar de la libreta local
+    if (SALA_PARAM) {
+      const sala = abrirSala(SALA_PARAM, {
+        onEstado: aplicar,
+        onConexion: (s) => { setConexion(s); if (s === 'SUBSCRIBED') sala.pedirEstado(); },
+      });
+      return () => sala.cerrar();
+    }
     const alAlmacenar = (e) => {
       if (e.key && e.key !== 'lbb_proy') return;
       aplicar(leerEstado('lbb_proy'));
@@ -300,14 +352,15 @@ function App() {
     };
   }, [esProyeccion]);
 
-  // Guardar banco de preguntas
+  // Guardar bancos y banco activo
   useEffect(() => {
     try {
-      localStorage.setItem('lbb_preguntas', JSON.stringify(bancoPreguntas));
+      localStorage.setItem('lbb_bancos', JSON.stringify(bancos));
+      localStorage.setItem('lbb_banco_activo', JSON.stringify(bancoActivo.id));
     } catch (error) {
-      console.warn('No se pudo guardar el banco de preguntas', error);
+      console.warn('No se pudo guardar los bancos de preguntas', error);
     }
-  }, [bancoPreguntas]);
+  }, [bancos, bancoActivo.id]);
 
   // Cuenta regresiva previa al lanzamiento (solo Host; la Proyección la recibe sincronizada)
   useEffect(() => {
@@ -362,10 +415,11 @@ function App() {
   // EXPORTAR / IMPORTAR
   const exportarPreguntas = () => {
     if (bancoPreguntas.length === 0) return mostrarAviso('No hay preguntas en el banco para exportar.');
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(bancoPreguntas, null, 2));
+    const contenido = { nombre: bancoActivo.nombre, preguntas: bancoPreguntas };
+    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(contenido, null, 2));
     const a = document.createElement('a');
     a.setAttribute('href', dataStr);
-    a.setAttribute('download', 'banco_preguntas_lbb.json');
+    a.setAttribute('download', `banco_${bancoActivo.nombre.replace(/[^\p{L}\p{N}]+/gu, '_')}.json`);
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -376,21 +430,69 @@ function App() {
     if (!file) return;
     event.target.value = '';
 
+    const nombreArchivo = file.name.replace(/\.json$/i, '').replace(/^banco_/i, '').replace(/_/g, ' ').trim() || 'Importado';
     const reader = new FileReader();
     reader.onload = (e) => {
       try {
-        const lista = JSON.parse(e.target.result);
+        const datos = JSON.parse(e.target.result);
+        // Acepta tanto { nombre, preguntas } como un arreglo simple de preguntas
+        const lista = Array.isArray(datos) ? datos : datos?.preguntas;
         if (!Array.isArray(lista)) return mostrarAviso('El archivo no tiene el formato correcto.');
-        const { nuevas, omitidas } = normalizarImportadas(lista, bancoPreguntas.map((p) => p.texto));
-        if (nuevas.length > 0) {
-          setBancoPreguntas((prev) => [...prev, ...nuevas.map((p) => ({ ...p, id: nuevoId() }))]);
-        }
-        mostrarAviso(`Se importaron ${nuevas.length} preguntas nuevas${omitidas ? ` (${omitidas} omitidas: duplicadas o inválidas)` : ''}.`);
+        const { nuevas, omitidas } = normalizarImportadas(lista, []);
+        if (nuevas.length === 0) return mostrarAviso('El archivo no tiene preguntas válidas.');
+
+        // Cada importación crea su propio banco: no se mezcla con los demás
+        const base = (typeof datos?.nombre === 'string' && datos.nombre.trim()) || nombreArchivo;
+        const nombre = nombreUnico(base);
+        const nuevoBanco = { id: nuevoId(), nombre, preguntas: nuevas.map((p) => ({ ...p, id: nuevoId() })) };
+        setBancos((prev) => [...prev, nuevoBanco]);
+        setBancoActivoId(nuevoBanco.id);
+        mostrarAviso(`Banco "${nombre}" creado con ${nuevas.length} preguntas${omitidas ? ` (${omitidas} omitidas: duplicadas o inválidas)` : ''}.`);
       } catch {
         mostrarAviso('Error al leer el archivo. Asegúrate de que sea un JSON válido.');
       }
     };
     reader.readAsText(file);
+  };
+
+  const nombreUnico = (base) => {
+    const usados = new Set(bancos.map((b) => b.nombre.toLowerCase()));
+    if (!usados.has(base.toLowerCase())) return base;
+    let n = 2;
+    while (usados.has(`${base} (${n})`.toLowerCase())) n++;
+    return `${base} (${n})`;
+  };
+
+  const crearBanco = () => {
+    const nombre = nombreBanco.trim();
+    if (!nombre) return mostrarAviso('Escribe un nombre para el banco.');
+    const nuevo = { id: nuevoId(), nombre: nombreUnico(nombre), preguntas: [] };
+    setBancos((prev) => [...prev, nuevo]);
+    setBancoActivoId(nuevo.id);
+    setNombreBanco('');
+    limpiarFormulario();
+  };
+
+  const renombrarBanco = () => {
+    const nombre = nombreBanco.trim();
+    if (!nombre) return mostrarAviso('Escribe el nuevo nombre en el campo.');
+    setBancos((prev) => prev.map((b) => (b.id === bancoActivo.id ? { ...b, nombre } : b)));
+    setNombreBanco('');
+  };
+
+  const eliminarBanco = () => {
+    if (bancos.length === 1) return mostrarAviso('Debe existir al menos un banco.');
+    pedirConfirmacion(`¿Eliminar el banco "${bancoActivo.nombre}" y sus ${bancoPreguntas.length} preguntas?`, () => {
+      const restantes = bancos.filter((b) => b.id !== bancoActivo.id);
+      setBancos(restantes);
+      setBancoActivoId(restantes[0].id);
+      limpiarFormulario();
+    });
+  };
+
+  const cambiarBanco = (id) => {
+    setBancoActivoId(id);
+    limpiarFormulario();
   };
 
   const limpiarFormulario = () => {
@@ -566,7 +668,28 @@ function App() {
         <div className="app-container dark-mode">
           {capas}
           <h1 style={{ color: '#F4F4F9', textAlign: 'center', marginBottom: '30px' }}>Configuración LBB</h1>
+          <div className="card">
+            <h2>Proyección en otro dispositivo</h2>
+            {salaCodigo ? (
+                <>
+                  <p>Código de sala: <strong style={{ fontSize: '2rem', letterSpacing: '6px' }}>{salaCodigo}</strong></p>
+                  <p style={{ margin: '8px 0', color: 'var(--gray-text)' }}>
+                    En el otro dispositivo abre <strong>{window.location.origin}</strong> y escribe el código en "Soy la proyección".
+                  </p>
+                  <button onClick={cerrarSala} className="btn-secundario">Cerrar sala</button>
+                </>
+            ) : (
+                <button onClick={crearSala} className="btn-primario" style={{ width: '100%' }}>Crear sala</button>
+            )}
+          </div>
 
+          <div className="card">
+            <h2>Soy la proyección</h2>
+            <div className="row">
+              <input type="text" placeholder="Código de sala" aria-label="Código de sala" value={codigoUnirse} onChange={(e) => setCodigoUnirse(e.target.value)} className="input-text" />
+              <button onClick={unirseComoProyeccion} className="btn-primario">Unirme</button>
+            </div>
+          </div>
           <div className="card">
             <h2>Equipos y Entradas</h2>
             <div className="row">
@@ -581,7 +704,25 @@ function App() {
           </div>
 
           <div className="card">
-            <h2>{editandoId !== null ? 'Editar Pregunta' : 'Cargar Nueva Pregunta'} ({bancoPreguntas.length} en banco)</h2>
+            <h2>Banco de Preguntas (tema)</h2>
+            <div className="row">
+              <select value={bancoActivo.id} onChange={(e) => cambiarBanco(e.target.value)} className="input-select" aria-label="Banco activo">
+                {bancos.map((b) => <option key={b.id} value={b.id}>{b.nombre} ({b.preguntas.length})</option>)}
+              </select>
+              <button onClick={eliminarBanco} className="btn-secundario">Eliminar banco</button>
+            </div>
+            <div className="row" style={{ marginTop: '12px' }}>
+              <input type="text" placeholder="Nombre del banco (p. ej. Génesis)" aria-label="Nombre del banco" value={nombreBanco} onChange={(e) => setNombreBanco(e.target.value)} className="input-text" />
+              <button onClick={crearBanco} className="btn-secundario">Crear</button>
+              <button onClick={renombrarBanco} className="btn-secundario">Renombrar</button>
+            </div>
+            <p style={{ color: 'var(--gray-text)', marginTop: '10px', fontSize: '0.9rem' }}>
+              El partido usa solo el banco seleccionado. Al importar un archivo se crea un banco nuevo.
+            </p>
+          </div>
+
+          <div className="card">
+            <h2>{editandoId !== null ? 'Editar Pregunta' : 'Cargar Nueva Pregunta'} ({bancoPreguntas.length} en «{bancoActivo.nombre}»)</h2>
             <input type="text" placeholder="Escribe la pregunta aquí..." aria-label="Texto de la pregunta" value={nuevaPregunta} onChange={(e) => setNuevaPregunta(e.target.value)} className="input-text" />
             <div className="row">
               <select value={dificultad} onChange={(e) => setDificultad(e.target.value)} className="input-select" aria-label="Dificultad">
@@ -629,7 +770,7 @@ function App() {
           </div>
 
           <div className="card">
-            <h2>Preguntas en el Banco</h2>
+            <h2>Preguntas de «{bancoActivo.nombre}»</h2>
             <div className="lista-preguntas">
               {bancoPreguntas.map((p) => (
                   <div key={p.id} className="pregunta-item">
@@ -658,7 +799,9 @@ function App() {
           {sonidoModo === 'proyeccion' && !audioListo && (
               <div className="aviso-sonido">🔊 Haz clic en esta pantalla para activar el sonido</div>
           )}
-
+          {SALA_PARAM && conexion !== 'SUBSCRIBED' && (
+              <div className="aviso-sonido">Conectando a la sala…</div>
+          )}
           {animacionActual && (
               <div className="animacion-overlay">
 
