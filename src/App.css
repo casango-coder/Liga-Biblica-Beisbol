@@ -355,3 +355,9 @@ body {
 
 /* Respuesta revelada en la Proyección tras cada jugada */
 .respuesta-revelada { position: absolute; left: 0; right: 0; bottom: 8%; text-align: center; padding: 0 5%; font-size: clamp(1.2rem, 2.6vw, 2.4rem); font-weight: 900; color: var(--accent-white); text-shadow: 0 4px 20px rgba(0,0,0,0.8); }
+/* ====== ESTILOS PARA EL SELECTOR DE MODO ====== */
+.btn-primario.activo {
+  background: var(--accent-gold);
+  color: var(--primary-dark);
+  box-shadow: 0 0 15px rgba(252, 163, 17, 0.4);
+}

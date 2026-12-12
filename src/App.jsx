@@ -1033,9 +1033,3 @@ function App() {
 }
 
 export default App;
-/* ====== ESTILOS PARA EL SELECTOR DE MODO ====== */
-.btn-primario.activo {
-  background: var(--accent-gold);
-  color: var(--primary-dark);
-  box-shadow: 0 0 15px rgba(252, 163, 17, 0.4);
-}
