@@ -27,12 +27,16 @@ export function avanzarBases(bases, batazo) {
 
 /**
  * Resuelve una jugada. `s` = { scoreA, scoreB, outs, strikes, inning, equipoBate, bases }.
- * `cfg` = { entradas, extraMax }: entradas reglamentarias y máximo de entradas extra.
+ * `cfg` = { entradas, extraMax, modoJuego }.
  * Devuelve el nuevo estado + { animacion, terminar }.
  */
-export function resolverJugada(s, batazo, correcto, cfg = { entradas: 3, extraMax: 2 }) {
+export function resolverJugada(s, batazo, correcto, cfg = { entradas: 3, extraMax: 2, modoJuego: 'completo' }) {
   const n = { ...s, bases: { ...s.bases }, animacion: correcto ? 'correcto' : 'strike', terminar: false };
-  const ultimaEntrada = cfg.entradas + cfg.extraMax;
+
+  const esRapido = cfg.modoJuego === 'rapido';
+  const entradasReglamentarias = esRapido ? 1 : cfg.entradas;
+  const extraMax = esRapido ? 0 : cfg.extraMax;
+  const ultimaEntrada = entradasReglamentarias + extraMax;
 
   if (correcto) {
     const { bases, carreras } = avanzarBases(s.bases, batazo);
@@ -43,28 +47,39 @@ export function resolverJugada(s, batazo, correcto, cfg = { entradas: 3, extraMa
     else n.scoreB += carreras;
 
     // Walk-off: la baja de la entrada final (o extra) y Rojo pasa al frente
-    if (s.equipoBate === 'Rojo' && s.inning >= cfg.entradas && n.scoreB > n.scoreA) n.terminar = true;
+    if (s.equipoBate === 'Rojo' && s.inning >= entradasReglamentarias && n.scoreB > n.scoreA) {
+      n.terminar = true;
+    }
     return n;
   }
 
-  n.strikes = s.strikes + 1;
-  if (n.strikes < 3) return n;
+  // LÓGICA DE FALLOS
+  if (esRapido) {
+    // En Modo Rápido: 1 fallo = Out directo
+    n.strikes = 0;
+    n.outs = 1;
+    n.animacion = 'out';
+  } else {
+    // Modo Normal: 3 strikes = Out
+    n.strikes = s.strikes + 1;
+    if (n.strikes < 3) return n;
+    n.strikes = 0;
+    n.outs = s.outs + 1;
+    n.animacion = 'out';
+    if (n.outs < 3) return n;
+  }
 
-  n.strikes = 0;
-  n.outs = s.outs + 1;
-  n.animacion = 'out';
-  if (n.outs < 3) return n;
-
-  // Tercer out: cambio de lado
+  // Cambio de lado (ya sea por 1 out en rápido, o 3 outs en normal)
   n.outs = 0;
   n.bases = { ...BASES_INICIALES };
   if (s.equipoBate === 'Azul') {
     n.equipoBate = 'Rojo';
     // Si Rojo ya va ganando al terminar la alta de la última entrada, no batea
-    if (s.inning >= cfg.entradas && n.scoreB > n.scoreA) n.terminar = true;
+    if (s.inning >= entradasReglamentarias && n.scoreB > n.scoreA) n.terminar = true;
   } else {
     n.equipoBate = 'Azul';
-    if (s.inning >= cfg.entradas && (n.scoreA !== n.scoreB || s.inning >= ultimaEntrada)) {
+    // En rápido, termina al terminar la baja de la 1ra entrada
+    if (esRapido || (s.inning >= entradasReglamentarias && (n.scoreA !== n.scoreB || s.inning >= ultimaEntrada))) {
       n.terminar = true;
     } else {
       n.inning = s.inning + 1;
@@ -86,7 +101,6 @@ export function elegirPregunta(banco, dificultad, usadasIds, rng = Math.random) 
   let pool = deDificultad.filter((p) => !usadasIds.includes(p.id));
   let usadas = usadasIds;
   if (pool.length === 0) {
-    // Se agotaron: reinicia solo esta dificultad y evita repetir la última preguntada
     const idsDif = new Set(deDificultad.map((p) => p.id));
     const ultima = [...usadasIds].reverse().find((id) => idsDif.has(id));
     usadas = usadasIds.filter((id) => !idsDif.has(id));
@@ -110,7 +124,6 @@ export function normalizarImportadas(lista, existentesTextos) {
       const crudas = Array.isArray(p?.opciones) ? p.opciones.slice(0, 4).map((o) => String(o ?? '').trim()) : [];
       const opciones = crudas.filter(Boolean);
       if (opciones.length < 2) { omitidas++; return; }
-      // El índice correcto se recalcula si se descartaron opciones vacías
       const textoCorrecto = crudas[p?.respuestaCorrecta];
       const idx = textoCorrecto ? opciones.indexOf(textoCorrecto) : 0;
       vistos.add(texto.toLowerCase());

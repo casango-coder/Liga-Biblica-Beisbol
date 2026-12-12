@@ -1,36 +1,35 @@
-
-import { abrirSala, crearCodigo } from './sala.js';
-
-
+import { useState, useEffect, useRef, useCallback } from 'react';
 import confetti from 'canvas-confetti';
 import Puntos from './components/Puntos.jsx';
+import { abrirSala, crearCodigo } from './sala.js';
 import {
   BASES_INICIALES, resolverJugada as resolverJugadaPura, elegirPregunta,
   normalizarImportadas, sanitizarPregunta,
 } from './logica.js';
-const SALA_PARAM = new URLSearchParams(window.location.search).get('sala')?.toUpperCase() || null;import { useState, useEffect, useRef, useCallback } from 'react';
-const TIEMPO_PREGUNTA = 30; // segundos por pregunta
+
+const SALA_PARAM = new URLSearchParams(window.location.search).get('sala')?.toUpperCase() || null;
+const TIEMPO_PREGUNTA = 30;
+const TIEMPO_RAPIDO = 15;
 const ENTRADAS_OPCIONES = [3, 5, 9];
-const EXTRA_MAX = 2; // entradas extra máximas si hay empate
+const EXTRA_MAX = 2;
 const MAX_HISTORIAL = 30;
 
 const PARTIDO_INICIAL = {
   scoreA: 0, scoreB: 0, outs: 0, strikes: 0, inning: 1, equipoBate: 'Azul',
   tiempo: TIEMPO_PREGUNTA, timerActivo: false, faseLanzamiento: 'espera', cuentaRegresiva: 3,
   ultimoJonron: 0, animacionActual: null, animacionId: 0, respuestaRevelada: null,
+  preguntasA: 0, preguntasB: 0,
 };
 
 // ===== SONIDO =====
-// Duración máxima (ms) de cada sonido: red de seguridad por si un archivo dura más.
 const SONIDOS = { tick: 400, strike: 1500, out: 2500, jonron: 3500, correcto: 2500 };
 const MODOS_SONIDO = ['proyeccion', 'host', 'off'];
 const ETIQUETA_SONIDO = {
-  proyeccion: '🔊 Sonido: Proyección',
-  host: '🔊 Sonido: Host',
-  off: '🔇 Sonido: OFF',
+  proyeccion: 'Sonido: Proyección',
+  host: 'Sonido: Host',
+  off: 'Sonido: OFF',
 };
 
-// Un solo objeto Audio por sonido y por pestaña (se reutiliza)
 const audioPool = {};
 const temporizadoresAudio = {};
 
@@ -55,7 +54,6 @@ const detenerSonido = (nombre) => {
   }
 };
 
-// Canal entre pestañas del mismo navegador (más rápido y limpio que el evento `storage`)
 const canal = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('lbb') : null;
 
 const leerEstado = (clave) => {
@@ -78,25 +76,29 @@ const textoRespuesta = (p) => {
 
 function App() {
   const esProyeccion = window.location.search.includes('proyeccion=true');
-  // Se lee una sola vez; la proyección usa la copia sin respuestas
   const [estadoGuardado] = useState(() => leerEstado(esProyeccion ? 'lbb_proy' : 'lbb_estado'));
   const g = (clave) => estadoGuardado?.[clave] ?? PARTIDO_INICIAL[clave];
+
+  const [modoJuego, setModoJuego] = useState(estadoGuardado?.modoJuego || 'completo');
+
   const [salaCodigo, setSalaCodigo] = useState(() => (esProyeccion ? null : leerEstado('lbb_sala')));
   const [conexion, setConexion] = useState('');
   const [codigoUnirse, setCodigoUnirse] = useState('');
   const salaRef = useRef(null);
   const ultimoPublicoRef = useRef(null);
+
   const [pantalla, setPantalla] = useState(
       esProyeccion ? (estadoGuardado?.pantalla === 'fin' ? 'fin' : 'proyeccion') : (estadoGuardado?.pantalla || 'inicio')
   );
+
   const crearSala = () => {
     const c = crearCodigo();
-    try { localStorage.setItem('lbb_sala', JSON.stringify(c)); } catch { /* sin acceso */ }
+    try { localStorage.setItem('lbb_sala', JSON.stringify(c)); } catch { }
     setSalaCodigo(c);
   };
 
   const cerrarSala = () => {
-    try { localStorage.removeItem('lbb_sala'); } catch { /* sin acceso */ }
+    try { localStorage.removeItem('lbb_sala'); } catch { }
     setSalaCodigo(null);
     setConexion('');
   };
@@ -106,7 +108,7 @@ function App() {
     if (!c) return mostrarAviso('Escribe el código de la sala.');
     window.location.assign(`${window.location.pathname}?proyeccion=true&sala=${c}`);
   };
-  // Varios bancos (temas). Migra el banco único anterior ('lbb_preguntas') a un banco "General".
+
   const [bancos, setBancos] = useState(() => {
     const guardados = leerEstado('lbb_bancos');
     if (Array.isArray(guardados) && guardados.length > 0) return guardados;
@@ -132,7 +134,6 @@ function App() {
       ENTRADAS_OPCIONES.includes(estadoGuardado?.entradas) ? estadoGuardado.entradas : 3
   );
 
-  // Formulario de preguntas
   const [nuevaPregunta, setNuevaPregunta] = useState('');
   const [nuevasOpciones, setNuevasOpciones] = useState(['', '', '', '']);
   const [opcionCorrecta, setOpcionCorrecta] = useState(0);
@@ -141,7 +142,6 @@ function App() {
   const [dificultad, setDificultad] = useState('hit');
   const [editandoId, setEditandoId] = useState(null);
 
-  // Avisos y confirmaciones (reemplazan alert/confirm)
   const [aviso, setAviso] = useState('');
   const [dialogo, setDialogo] = useState(null);
   const avisoTimeoutRef = useRef(null);
@@ -156,6 +156,9 @@ function App() {
   const [equipoBate, setEquipoBate] = useState(g('equipoBate'));
   const [bases, setBases] = useState(estadoGuardado?.bases || { ...BASES_INICIALES });
 
+  const [preguntasA, setPreguntasA] = useState(g('preguntasA'));
+  const [preguntasB, setPreguntasB] = useState(g('preguntasB'));
+
   const [tiempo, setTiempo] = useState(g('tiempo'));
   const [timerActivo, setTimerActivo] = useState(Boolean(estadoGuardado?.timerActivo));
   const [faseLanzamiento, setFaseLanzamiento] = useState(g('faseLanzamiento'));
@@ -163,7 +166,6 @@ function App() {
   const [ultimoJonron, setUltimoJonron] = useState(g('ultimoJonron'));
 
   const [animacionActual, setAnimacionActual] = useState(g('animacionActual'));
-  // Identificador único de cada animación: dispara el sonido una sola vez por jugada
   const [animacionId, setAnimacionId] = useState(g('animacionId'));
   const [respuestaRevelada, setRespuestaRevelada] = useState(g('respuestaRevelada'));
   const [historialJugadas, setHistorialJugadas] = useState(estadoGuardado?.historialJugadas || []);
@@ -171,7 +173,6 @@ function App() {
   const [sonidoModo, setSonidoModo] = useState(
       MODOS_SONIDO.includes(estadoGuardado?.sonidoModo) ? estadoGuardado.sonidoModo : 'proyeccion'
   );
-  // audioListo: el navegador ya permitió reproducir audio en esta pestaña
   const [audioListo, setAudioListo] = useState(false);
 
   const animIdVistoRef = useRef(g('animacionId'));
@@ -202,29 +203,19 @@ function App() {
           temporizadoresAudio[nombre] = setTimeout(() => audio.pause(), SONIDOS[nombre]);
         })
         .catch((error) => {
-          // El navegador bloquea el audio hasta que haya un clic en la pestaña
           if (error?.name === 'NotAllowedError') setAudioListo(false);
         });
   }, [reproduceAqui]);
 
-  // Desbloquea el audio con un gesto del usuario (clic). Necesario en la Proyección.
   const desbloquearAudio = async () => {
     const pool = obtenerAudios();
     const resultados = await Promise.allSettled(
         Object.values(pool).map(async (audio) => {
           audio.muted = true;
-          try {
-            await audio.play();
-          } finally {
-            audio.pause();
-            audio.currentTime = 0;
-            audio.muted = false;
-          }
+          try { await audio.play(); } finally { audio.pause(); audio.currentTime = 0; audio.muted = false; }
         })
     );
-    const bloqueado = resultados.every(
-        (r) => r.status === 'rejected' && r.reason?.name === 'NotAllowedError'
-    );
+    const bloqueado = resultados.every((r) => r.status === 'rejected' && r.reason?.name === 'NotAllowedError');
     setAudioListo(!bloqueado);
   };
 
@@ -232,11 +223,7 @@ function App() {
     setSonidoModo((actual) => MODOS_SONIDO[(MODOS_SONIDO.indexOf(actual) + 1) % MODOS_SONIDO.length]);
   };
 
-  // Temporizador (solo en el Host). Basado en una hora de fin: no se desfasa
-  // aunque el navegador limite la pestaña en segundo plano.
-  useEffect(() => {
-    tiempoRef.current = tiempo;
-  }, [tiempo]);
+  useEffect(() => { tiempoRef.current = tiempo; }, [tiempo]);
 
   useEffect(() => {
     if (esProyeccion || !timerActivo) return;
@@ -249,15 +236,14 @@ function App() {
     return () => clearInterval(interval);
   }, [esProyeccion, timerActivo]);
 
-  // Guardar estado del Host (completo) y publicar a la Proyección (sin respuestas)
   useEffect(() => {
     if (esProyeccion) return;
 
     const estado = {
-      pantalla, preguntaActual, batazoActual, scoreA, scoreB, outs, strikes, inning,
+      modoJuego, pantalla, preguntaActual, batazoActual, scoreA, scoreB, outs, strikes, inning,
       equipoBate, bases, tiempo, timerActivo, faseLanzamiento, cuentaRegresiva, nombreA, nombreB,
       ultimoJonron, animacionActual, animacionId, respuestaRevelada, sonidoModo, entradas,
-      preguntasUsadasIds, historialJugadas,
+      preguntasUsadasIds, historialJugadas, preguntasA, preguntasB,
     };
     const publico = {
       ...estado,
@@ -275,12 +261,12 @@ function App() {
     ultimoPublicoRef.current = publico;
     salaRef.current?.enviarEstado(publico);
   }, [
-    esProyeccion, pantalla, preguntaActual, batazoActual, scoreA, scoreB, outs,
+    esProyeccion, modoJuego, pantalla, preguntaActual, batazoActual, scoreA, scoreB, outs,
     strikes, inning, equipoBate, bases, tiempo, timerActivo, faseLanzamiento,
     cuentaRegresiva, nombreA, nombreB, ultimoJonron, animacionActual, animacionId,
-    respuestaRevelada, sonidoModo, entradas, preguntasUsadasIds, historialJugadas,
+    respuestaRevelada, sonidoModo, entradas, preguntasUsadasIds, historialJugadas, preguntasA, preguntasB,
   ]);
-// Host: abrir la sala y responder cuando una proyección pide el estado
+
   useEffect(() => {
     if (esProyeccion || !salaCodigo) return;
     const sala = abrirSala(salaCodigo, {
@@ -290,7 +276,7 @@ function App() {
     salaRef.current = sala;
     return () => { sala.cerrar(); salaRef.current = null; };
   }, [esProyeccion, salaCodigo]);
-  // Sincronización Proyección (BroadcastChannel + storage como respaldo)
+
   useEffect(() => {
     if (!esProyeccion) return;
 
@@ -308,6 +294,7 @@ function App() {
         confetti({ particleCount: 200, spread: 90, origin: { y: 0.6 } });
       }
 
+      setModoJuego(guardado.modoJuego ?? 'completo');
       setPreguntaActual(guardado.preguntaActual ?? null);
       setBatazoActual(guardado.batazoActual ?? null);
       setScoreA(guardado.scoreA ?? 0);
@@ -328,8 +315,10 @@ function App() {
       setAnimacionId(guardado.animacionId ?? 0);
       setRespuestaRevelada(guardado.respuestaRevelada ?? null);
       setSonidoModo(MODOS_SONIDO.includes(guardado.sonidoModo) ? guardado.sonidoModo : 'proyeccion');
+      setPreguntasA(guardado.preguntasA ?? 0);
+      setPreguntasB(guardado.preguntasB ?? 0);
     };
-// Modo sala: recibir del canal en lugar de la libreta local
+
     if (SALA_PARAM) {
       const sala = abrirSala(SALA_PARAM, {
         onEstado: aplicar,
@@ -352,7 +341,6 @@ function App() {
     };
   }, [esProyeccion]);
 
-  // Guardar bancos y banco activo
   useEffect(() => {
     try {
       localStorage.setItem('lbb_bancos', JSON.stringify(bancos));
@@ -362,7 +350,6 @@ function App() {
     }
   }, [bancos, bancoActivo.id]);
 
-  // Cuenta regresiva previa al lanzamiento (solo Host; la Proyección la recibe sincronizada)
   useEffect(() => {
     if (esProyeccion || faseLanzamiento !== 'cuenta_regresiva') return;
     const timeout = setTimeout(() => {
@@ -370,15 +357,13 @@ function App() {
         setCuentaRegresiva((c) => c - 1);
       } else {
         setFaseLanzamiento('activa');
-        setTiempo(TIEMPO_PREGUNTA);
+        setTiempo(modoJuego === 'rapido' ? TIEMPO_RAPIDO : TIEMPO_PREGUNTA);
         setTimerActivo(true);
       }
     }, cuentaRegresiva > 0 ? 1000 : 0);
     return () => clearTimeout(timeout);
-  }, [esProyeccion, faseLanzamiento, cuentaRegresiva]);
+  }, [esProyeccion, faseLanzamiento, cuentaRegresiva, modoJuego]);
 
-  // ===== SONIDOS POR EVENTO =====
-  // TICK corto: solo en la cuenta regresiva previa (3, 2, 1)
   useEffect(() => {
     if (faseLanzamiento !== 'cuenta_regresiva' || cuentaRegresiva <= 0) {
       ultimoTickRef.current = null;
@@ -391,7 +376,6 @@ function App() {
     playSound('tick');
   }, [faseLanzamiento, cuentaRegresiva, playSound]);
 
-  // STRIKE / OUT / JONRÓN / CORRECTO: un sonido por cada jugada nueva (por su animacionId)
   useEffect(() => {
     if (!animacionId || animacionId === animIdVistoRef.current) return;
     animIdVistoRef.current = animacionId;
@@ -410,9 +394,9 @@ function App() {
     setPantalla(siguientePantalla); ultimoJonronCelebradoRef.current = 0;
     clearTimeout(timeoutAnimRef.current);
     setAnimacionActual(null); setRespuestaRevelada(null); setHistorialJugadas([]);
+    setPreguntasA(0); setPreguntasB(0);
   };
 
-  // EXPORTAR / IMPORTAR
   const exportarPreguntas = () => {
     if (bancoPreguntas.length === 0) return mostrarAviso('No hay preguntas en el banco para exportar.');
     const contenido = { nombre: bancoActivo.nombre, preguntas: bancoPreguntas };
@@ -435,19 +419,17 @@ function App() {
     reader.onload = (e) => {
       try {
         const datos = JSON.parse(e.target.result);
-        // Acepta tanto { nombre, preguntas } como un arreglo simple de preguntas
         const lista = Array.isArray(datos) ? datos : datos?.preguntas;
         if (!Array.isArray(lista)) return mostrarAviso('El archivo no tiene el formato correcto.');
         const { nuevas, omitidas } = normalizarImportadas(lista, []);
         if (nuevas.length === 0) return mostrarAviso('El archivo no tiene preguntas válidas.');
 
-        // Cada importación crea su propio banco: no se mezcla con los demás
         const base = (typeof datos?.nombre === 'string' && datos.nombre.trim()) || nombreArchivo;
         const nombre = nombreUnico(base);
         const nuevoBanco = { id: nuevoId(), nombre, preguntas: nuevas.map((p) => ({ ...p, id: nuevoId() })) };
         setBancos((prev) => [...prev, nuevoBanco]);
         setBancoActivoId(nuevoBanco.id);
-        mostrarAviso(`Banco "${nombre}" creado con ${nuevas.length} preguntas${omitidas ? ` (${omitidas} omitidas: duplicadas o inválidas)` : ''}.`);
+        mostrarAviso(`Banco "${nombre}" creado con ${nuevas.length} preguntas${omitidas ? ` (${omitidas} omitidas)` : ''}.`);
       } catch {
         mostrarAviso('Error al leer el archivo. Asegúrate de que sea un JSON válido.');
       }
@@ -552,6 +534,7 @@ function App() {
   const empezarJuego = () => {
     if (bancoPreguntas.length === 0) return mostrarAviso('Agrega preguntas primero.');
     setPreguntasUsadasIds([]); setPantalla('host'); setHistorialJugadas([]);
+    setPreguntasA(0); setPreguntasB(0);
   };
 
   const lanzarPregunta = (dificultadElegida) => {
@@ -563,7 +546,8 @@ function App() {
     setBatazoActual(dificultadElegida);
 
     setFaseLanzamiento('cuenta_regresiva');
-    setCuentaRegresiva(3); setTimerActivo(false); setTiempo(TIEMPO_PREGUNTA);
+    setCuentaRegresiva(3); setTimerActivo(false);
+    setTiempo(modoJuego === 'rapido' ? TIEMPO_RAPIDO : TIEMPO_PREGUNTA);
   };
 
   const deshacerUltimaJugada = () => {
@@ -578,6 +562,7 @@ function App() {
     setFaseLanzamiento(ultimo.faseLanzamiento);
     setTiempo(ultimo.tiempo ?? TIEMPO_PREGUNTA); setTimerActivo(false);
     setUltimoJonron(ultimo.ultimoJonron ?? 0);
+    setPreguntasA(ultimo.preguntasA ?? 0); setPreguntasB(ultimo.preguntasB ?? 0);
 
     clearTimeout(timeoutAnimRef.current);
     setAnimacionActual(null); setRespuestaRevelada(null);
@@ -590,14 +575,34 @@ function App() {
 
     const snapshot = {
       scoreA, scoreB, outs, strikes, inning, equipoBate, bases,
-      preguntaActual, batazoActual, pantalla, faseLanzamiento, tiempo, ultimoJonron,
+      preguntaActual, batazoActual, pantalla, faseLanzamiento, tiempo, ultimoJonron, preguntasA, preguntasB,
     };
     setHistorialJugadas((prev) => [...prev, snapshot].slice(-MAX_HISTORIAL));
 
+    let nuevasPreguntasA = preguntasA;
+    let nuevasPreguntasB = preguntasB;
+
+    if (equipoBate === 'Azul') {
+      nuevasPreguntasA++;
+      setPreguntasA(nuevasPreguntasA);
+    } else {
+      nuevasPreguntasB++;
+      setPreguntasB(nuevasPreguntasB);
+    }
+
     const r = resolverJugadaPura(
         { scoreA, scoreB, outs, strikes, inning, equipoBate, bases },
-        batazoActual, esCorrecto, { entradas, extraMax: EXTRA_MAX }
+        batazoActual, esCorrecto, { entradas, extraMax: EXTRA_MAX, modoJuego }
     );
+
+    let terminarPorLimite = false;
+    if (modoJuego === 'rapido') {
+      if (equipoBate === 'Azul' && nuevasPreguntasA >= 10 && r.equipoBate === 'Azul') {
+        r.equipoBate = 'Rojo'; r.outs = 0; r.bases = { ...BASES_INICIALES };
+      } else if (equipoBate === 'Rojo' && nuevasPreguntasB >= 10 && r.equipoBate === 'Rojo') {
+        terminarPorLimite = true;
+      }
+    }
 
     setScoreA(r.scoreA); setScoreB(r.scoreB); setOuts(r.outs); setStrikes(r.strikes);
     setInning(r.inning); setEquipoBate(r.equipoBate); setBases(r.bases);
@@ -607,16 +612,14 @@ function App() {
       setUltimoJonron(Date.now());
     }
 
-    // El sonido lo dispara el efecto que observa animacionId
     setAnimacionActual(r.animacion);
     setAnimacionId(Date.now());
     setRespuestaRevelada(textoRespuesta(preguntaActual));
 
     setPreguntaActual(null); setBatazoActual(null); setTimerActivo(false); setFaseLanzamiento('espera');
 
-    if (r.terminar) setPantalla('fin');
+    if (r.terminar || terminarPorLimite) setPantalla('fin');
 
-    // Si llega otra jugada antes de 3 s, se cancela el cierre anterior
     clearTimeout(timeoutAnimRef.current);
     timeoutAnimRef.current = setTimeout(() => {
       setAnimacionActual(null);
@@ -626,7 +629,6 @@ function App() {
 
   const etiquetaTurno = equipoBate === 'Azul' ? 'ALTA' : 'BAJA';
 
-  // Toast + diálogo de confirmación (compartidos por las pantallas del Host)
   const capas = (
       <>
         {aviso && <div className="toast" role="status">{aviso}</div>}
@@ -644,7 +646,6 @@ function App() {
       </>
   );
 
-  // --- VISTAS ---
   if (pantalla === 'fin') {
     return (
         <div className="fin-juego-container">
@@ -668,6 +669,32 @@ function App() {
         <div className="app-container dark-mode">
           {capas}
           <h1 style={{ color: '#F4F4F9', textAlign: 'center', marginBottom: '30px' }}>Configuración LBB</h1>
+
+          <div className="card">
+            <h2>Modo de Juego</h2>
+            <div className="row">
+              <button
+                  onClick={() => setModoJuego('completo')}
+                  className={`btn-primario ${modoJuego === 'completo' ? 'activo' : ''}`}
+                  style={{ flex: 1, opacity: modoJuego === 'completo' ? 1 : 0.5 }}
+              >
+                Partido Completo
+              </button>
+              <button
+                  onClick={() => setModoJuego('rapido')}
+                  className={`btn-primario ${modoJuego === 'rapido' ? 'activo' : ''}`}
+                  style={{ flex: 1, opacity: modoJuego === 'rapido' ? 1 : 0.5 }}
+              >
+                Modo Rápido (Blitz)
+              </button>
+            </div>
+            {modoJuego === 'rapido' && (
+                <p style={{ color: 'var(--accent-gold)', fontSize: '0.85rem', marginTop: '10px' }}>
+                  * Reglas: 1 Entrada, 1 Out, 15 segundos, máx. 10 preguntas por equipo.
+                </p>
+            )}
+          </div>
+
           <div className="card">
             <h2>Proyección en otro dispositivo</h2>
             {salaCodigo ? (
@@ -696,11 +723,13 @@ function App() {
               <input type="text" placeholder="Equipo Local" aria-label="Nombre del equipo local" value={nombreA} onChange={(e) => setNombreA(e.target.value)} className="input-text" />
               <input type="text" placeholder="Equipo Visitante" aria-label="Nombre del equipo visitante" value={nombreB} onChange={(e) => setNombreB(e.target.value)} className="input-text" />
             </div>
-            <div className="row" style={{ marginTop: '12px' }}>
-              <select value={entradas} onChange={(e) => setEntradas(Number(e.target.value))} className="input-select" aria-label="Número de entradas">
-                {ENTRADAS_OPCIONES.map((n) => <option key={n} value={n}>{n} entradas (+ hasta {EXTRA_MAX} extra si hay empate)</option>)}
-              </select>
-            </div>
+            {modoJuego === 'completo' && (
+                <div className="row" style={{ marginTop: '12px' }}>
+                  <select value={entradas} onChange={(e) => setEntradas(Number(e.target.value))} className="input-select" aria-label="Número de entradas">
+                    {ENTRADAS_OPCIONES.map((n) => <option key={n} value={n}>{n} entradas (+ hasta {EXTRA_MAX} extra si hay empate)</option>)}
+                  </select>
+                </div>
+            )}
           </div>
 
           <div className="card">
@@ -793,11 +822,10 @@ function App() {
 
   if (esProyeccion) {
     return (
-        // El clic en cualquier parte de la Proyección desbloquea el audio (política de autoplay)
         <div className="proyeccion-container" onClick={() => { if (!audioListo) desbloquearAudio(); }}>
 
           {sonidoModo === 'proyeccion' && !audioListo && (
-              <div className="aviso-sonido">🔊 Haz clic en esta pantalla para activar el sonido</div>
+              <div className="aviso-sonido">Haz clic en esta pantalla para activar el sonido</div>
           )}
           {SALA_PARAM && conexion !== 'SUBSCRIBED' && (
               <div className="aviso-sonido">Conectando a la sala…</div>
@@ -897,10 +925,9 @@ function App() {
       <div className="app-container dark-mode">
         {capas}
         <header className="host-header">
-          <h1>PANEL DEL HOST</h1>
+          <h1>PANEL DEL HOST {modoJuego === 'rapido' && <span style={{fontSize:'1rem', color:'var(--accent-gold)'}}>(Rápido)</span>}</h1>
           <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
 
-            {/* MODO DE SONIDO: Proyección → Host → OFF */}
             <button
                 onClick={cambiarModoSonido}
                 className="btn-proyectar"
@@ -930,16 +957,21 @@ function App() {
               <span className="team-runs">{scoreA}</span>
             </div>
             <div className="game-info-center">
-              <div className="inning-box">{etiquetaTurno} INNING <span>{inning}</span></div>
+              <div className="inning-box">
+                {etiquetaTurno} INNING <span>{inning}</span>
+                {modoJuego === 'rapido' && <div style={{fontSize:'0.7rem', marginTop:'5px'}}>Preguntas: {equipoBate === 'Azul' ? preguntasA : preguntasB} / 10</div>}
+              </div>
               <div className="counts-box">
                 <div className="count-group">
                   <span className="label">OUTS</span>
                   <Puntos tipo="out" valor={outs} etiqueta="outs" />
                 </div>
-                <div className="count-group">
-                  <span className="label">STRIKES</span>
-                  <Puntos tipo="strike" valor={strikes} etiqueta="strikes" />
-                </div>
+                {modoJuego !== 'rapido' && (
+                    <div className="count-group">
+                      <span className="label">STRIKES</span>
+                      <Puntos tipo="strike" valor={strikes} etiqueta="strikes" />
+                    </div>
+                )}
               </div>
             </div>
             <div className={`team-score ${equipoBate === 'Rojo' ? 'bateando' : ''}`}>
@@ -979,7 +1011,9 @@ function App() {
                   <h2>Selecciona el Batazo:</h2>
                   <div className="batting-buttons">
                     <button onClick={() => lanzarPregunta('hit')} className="btn-bat hit">HIT<br /><small>Sencillo</small></button>
-                    <button onClick={() => lanzarPregunta('doble')} className="btn-bat doble">DOBLE<br /><small>Extra base</small></button>
+                    {modoJuego !== 'rapido' && (
+                        <button onClick={() => lanzarPregunta('doble')} className="btn-bat doble">DOBLE<br /><small>Extra base</small></button>
+                    )}
                     <button onClick={() => lanzarPregunta('jonron')} className="btn-bat jonron">JONRÓN<br /><small>Home Run</small></button>
                   </div>
                   <div className="manual-bases">
